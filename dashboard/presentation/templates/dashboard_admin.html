@@ -1427,7 +1427,9 @@
             fetchMonitoringTrends();
 
             if (monitoringPollIntervalId) clearInterval(monitoringPollIntervalId);
-            monitoringPollIntervalId = setInterval(fetchMonitoringData, 15000);
+            monitoringPollIntervalId = setInterval(() => {
+                if (!document.hidden) fetchMonitoringData();
+            }, 30000);
         }
 
         async function fetchMonitoringData() {
@@ -1621,6 +1623,16 @@
 
         function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
         function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+        function escapeHtml(text) {
+            if (text === null || text === undefined) return "";
+            return String(text)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
 
         function getCookie(name) {
             const value = `; ${document.cookie}`;
@@ -2039,9 +2051,9 @@
                 tbody.innerHTML += `
                 <tr class="table-row-hover">
                     <td class="p-4 font-bold text-slate-300">#${u.id}</td>
-                    <td class="p-4 font-semibold text-slate-200">${u.full_name}</td>
-                    <td class="p-4 text-slate-400">${u.email}</td>
-                    <td class="p-4"><span class="${roleStyle}">${u.role}</span></td>
+                    <td class="p-4 font-semibold text-slate-200">${escapeHtml(u.full_name)}</td>
+                    <td class="p-4 text-slate-400">${escapeHtml(u.email)}</td>
+                    <td class="p-4"><span class="${roleStyle}">${escapeHtml(u.role)}</span></td>
                     <td class="p-4"><span class="${verifiedStyle}">${u.is_verified ? '<i class="fa-solid fa-circle-check"></i> Verified' : 'Unverified'}</span></td>
                     <td class="p-4"><span class="${activeStyle}">${activeText}</span></td>
                     <td class="p-4 text-center">
@@ -2052,7 +2064,7 @@
                         </select>
                     </td>
                     <td class="p-4 text-center">
-                        <button onclick="openPasswordResetModal(${u.id}, '${u.email}')" class="btn-secondary text-[10px] h-7 px-2.5 mx-auto">
+                        <button onclick="openPasswordResetModal(${u.id}, '${escapeHtml(u.email)}')" class="btn-secondary text-[10px] h-7 px-2.5 mx-auto">
                             <i class="fa-solid fa-key"></i> Reset
                         </button>
                     </td>

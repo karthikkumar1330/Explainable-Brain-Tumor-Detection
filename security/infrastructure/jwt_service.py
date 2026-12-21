@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 import uuid
@@ -5,7 +6,11 @@ import jwt
 from typing import Optional, Dict, Any
 from security.domain.entities import Role, TokenType, TokenPayload
 
-SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "aurascan_ai_enterprise_super_secret_jwt_key_2026_minimum_32bytes_required")
+_logger = logging.getLogger("jwt_service")
+_env_jwt_secret = os.environ.get("JWT_SECRET_KEY")
+if not _env_jwt_secret:
+    _logger.warning("JWT_SECRET_KEY is not set in environment; using development fallback key. Set JWT_SECRET_KEY in production.")
+SECRET_KEY = _env_jwt_secret or "aurascan_ai_enterprise_super_secret_jwt_key_2026_minimum_32bytes_required"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 REFRESH_TOKEN_EXPIRE_DAYS = 7
@@ -68,7 +73,7 @@ class JWTService:
                 sub=payload_dict["sub"],
                 user_id=payload_dict["user_id"],
                 email=payload_dict["email"],
-                role=Role.from_string(payload_dict["role"]),
+                role=Role.from_string(payload_dict["role"], default=Role.PATIENT),
                 jti=payload_dict["jti"],
                 type=TokenType(payload_dict["type"]),
                 exp=float(payload_dict["exp"]),

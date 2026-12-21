@@ -3907,26 +3907,13 @@
                 const resStats = await fetchWithAuth("/api/analytics/overview");
                 const stats = await resStats.json();
 
-                // 2. Fetch Deep Health Telemetry
-                const resTelemetry = await fetchWithAuth("/api/health-telemetry");
-                let telemetry = {};
-                if (resTelemetry.status === 403) {
-                    // Fall back to database aggregates from stats (safe for DOCTOR role)
-                    telemetry = {
-                        avg_confidence: stats.average_confidence,
-                        avg_runtime: stats.avg_runtime,
-                        duplicate_uploads: stats.duplicate_uploads,
-                        db_healthy: stats.db_healthy
-                    };
-                } else if (!resTelemetry.ok) {
-                    telemetry = { error: `HTTP ${resTelemetry.status}` };
-                } else {
-                    try {
-                        telemetry = await resTelemetry.json();
-                    } catch (e) {
-                        telemetry = { error: "Failed to parse telemetry JSON" };
-                    }
-                }
+                // 2. Use analytics aggregates directly (avoids guaranteed-403 admin telemetry request)
+                const telemetry = {
+                    avg_confidence: stats.average_confidence,
+                    avg_runtime: stats.avg_runtime,
+                    duplicate_uploads: stats.duplicate_uploads,
+                    db_healthy: stats.db_healthy
+                };
 
                 if (!stats.error && !telemetry.error) {
                     // Populate Dashboard Tab stats
@@ -4023,8 +4010,12 @@
                                   data.rule_based_severity.toLowerCase() === 'medium' ? 'font-extrabold text-amber-400 text-sm' :
                                   'font-extrabold text-emerald-400 text-sm';
 
-                const isSegFailed = data.predicted_class !== "No Tumor" && data.tumor_area_mm2 <= 0;
-                document.getElementById("modal-area").innerText = isSegFailed ? "N/A" : `${data.tumor_area_mm2.toFixed(2)} mm²`;
+                const isUncalibrated = data.is_calibrated_spacing === false || data.pixel_spacing_mm === 0;
+                const hasPixels = (data.tumor_pixel_count || 0) > 0;
+                const isSegFailed = data.predicted_class !== "No Tumor" && data.tumor_area_mm2 <= 0 && !isUncalibrated;
+                document.getElementById("modal-area").innerText = (isUncalibrated && hasPixels)
+                    ? `Uncalibrated (${data.tumor_pixel_count} px)`
+                    : (isSegFailed ? "N/A" : `${data.tumor_area_mm2.toFixed(2)} mm²`);
                 document.getElementById("modal-rule-desc").innerText = data.severity_rule_description;
                 document.getElementById("modal-pdf-link").href = `/api/report/${data.report_id}/pdf`;
                 document.getElementById("modal-json-link").href = `/api/report/${data.report_id}/json`;
@@ -4289,21 +4280,21 @@
                     <td class="p-4">
                         <div class="flex items-center space-x-2.5">
                             <div class="h-8 w-8 rounded-full bg-slate-800 text-sky-400 font-extrabold flex items-center justify-center text-[10px] border border-slate-700">
-                                ${initials}
+                                ${escapeHtml(initials)}
                             </div>
                             <div>
-                                <div class="font-bold text-slate-200 text-xs">${r.patient_name}</div>
-                                <div class="text-[10px] text-slate-400 font-mono">${r.patient_id}</div>
+                                <div class="font-bold text-slate-200 text-xs">${escapeHtml(r.patient_name)}</div>
+                                <div class="text-[10px] text-slate-400 font-mono">${escapeHtml(r.patient_id)}</div>
                             </div>
                         </div>
                     </td>
-                    <td class="p-4 text-slate-400 font-medium text-xs">${r.scan_date}</td>
+                    <td class="p-4 text-slate-400 font-medium text-xs">${escapeHtml(r.scan_date)}</td>
                     <td class="p-4 font-extrabold text-slate-100 text-xs">
-                        <i class="fa-solid fa-brain text-sky-400 mr-1.5"></i> ${r.predicted_class}
+                        <i class="fa-solid fa-brain text-sky-400 mr-1.5"></i> ${escapeHtml(r.predicted_class)}
                     </td>
                     <td class="p-4">
                         <span class="${severityStyle}">
-                            ${r.rule_based_severity}
+                            ${escapeHtml(r.rule_based_severity)}
                         </span>
                     </td>
                     <td class="p-4">
@@ -6549,8 +6540,8 @@
 
                 noteCard.innerHTML = `
                     <div class="flex justify-between items-center border-b border-slate-950 pb-1">
-                        <span class="font-extrabold text-[10px] text-slate-200">${n.doctor_name || n.doctor_email}</span>
-                        <span class="text-[9px] text-slate-500">${n.created_at}</span>
+                        <span class="font-extrabold text-[10px] text-slate-200">${escapeHtml(n.doctor_name || n.doctor_email)}</span>
+                        <span class="text-[9px] text-slate-500">${escapeHtml(n.created_at)}</span>
                     </div>
                     <p class="text-[11px] text-slate-350 whitespace-pre-wrap leading-relaxed">${escapeHtml(n.content)}</p>
                     ${actionsHtml}
@@ -6560,8 +6551,8 @@
         }
 
         function escapeHtml(text) {
-            if (!text) return "";
-            return text
+            if (text === null || text === undefined) return "";
+            return String(text)
                 .replace(/&/g, "&amp;")
                 .replace(/</g, "&lt;")
                 .replace(/>/g, "&gt;")

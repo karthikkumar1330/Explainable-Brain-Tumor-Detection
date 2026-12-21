@@ -142,8 +142,13 @@ class AuthUseCases:
         if not valid_pass:
             raise ValueError(pass_err)
 
-        # Build user
-        user_role = Role.from_string(role_str)
+        # Build user — public registration must never grant admin privilege
+        normalized_role = (role_str or "patient").lower().strip()
+        if normalized_role == Role.ADMIN.value:
+            raise ValueError("Public self-registration for administrator accounts is not permitted.")
+        if normalized_role not in (Role.PATIENT.value, Role.DOCTOR.value):
+            raise ValueError("Invalid registration role. Allowed roles: patient, doctor.")
+        user_role = Role.from_string(normalized_role)
         now = datetime.datetime.utcnow().isoformat()
         user_uuid = str(uuid.uuid4())
         pass_hash = PasswordHasher.hash_password(password)

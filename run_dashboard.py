@@ -17,7 +17,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--db-path",
         type=str,
-        default="outputs/clinical_reports.db",
+        default=os.environ.get("DB_PATH", "outputs/clinical_reports.db"),
         help="Path to the SQLite database file",
     )
     parser.add_argument(

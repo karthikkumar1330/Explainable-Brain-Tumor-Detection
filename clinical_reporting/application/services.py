@@ -811,6 +811,10 @@ class ReportService:
                     tumor_percentage_image=seg_data.get("tumor_percentage_image", 0.0),
                     estimated_brain_pixel_count=seg_data.get("estimated_brain_pixel_count", 50000),
                     severity_level=SeverityLevel.LOW,  # placeholder
+                    metadata={
+                        "is_calibrated_spacing": seg_data.get("is_calibrated_spacing", True),
+                        "pixel_spacing_mm": seg_data.get("pixel_spacing_mm"),
+                    },
                     post_processing_applied=seg_data.get("post_processing_applied", False),
                     quality_score=seg_data.get("quality_score"),
                     quality_category=seg_data.get("quality_category"),
@@ -821,12 +825,15 @@ class ReportService:
 
         severity = None
         sev_data = data.get("severity") or data.get("classification", {})
-        if sev_data and "rule_based_severity" in sev_data:
+        cat_raw = sev_data.get("category") or sev_data.get("rule_based_severity") if isinstance(sev_data, dict) else None
+        if cat_raw:
             try:
-                cat_str = sev_data.get("rule_based_severity", "LOW")
+                cat_upper = str(cat_raw).upper()
+                rule_desc = sev_data.get("rule_description") or sev_data.get("severity_rule_description", "")
                 severity = SeverityAssessment(
-                    category=SeverityCategory(cat_str.upper()) if cat_str.upper() in ["LOW", "MEDIUM", "HIGH"] else SeverityCategory.LOW,
-                    rule_description=sev_data.get("severity_rule_description", "")
+                    category=SeverityCategory[cat_upper] if cat_upper in ("LOW", "MEDIUM", "HIGH") else SeverityCategory.LOW,
+                    rule_description=rule_desc,
+                    educational_disclaimer=sev_data.get("educational_disclaimer", "AI-assisted decision support only; not a standalone medical diagnosis.")
                 )
             except Exception:
                 pass
@@ -850,6 +857,9 @@ class ReportService:
         over_p = files_data.get("overlay_image")
         mask_p = files_data.get("segmentation_mask")
         comp_p = files_data.get("comparison_image")
+        unc_p = files_data.get("uncertainty_image")
+
+        xai_data = data.get("explainability") or {}
 
         report = ClinicalReport(
             patient_info=patient,
@@ -861,7 +871,12 @@ class ReportService:
             heatmap_image_path=os.path.abspath(heat_p) if heat_p else None,
             overlay_image_path=os.path.abspath(over_p) if over_p else None,
             segmentation_mask_path=os.path.abspath(mask_p) if mask_p else None,
+            uncertainty_image_path=os.path.abspath(unc_p) if unc_p else None,
             comparison_image_path=os.path.abspath(comp_p) if comp_p else None,
+            xai_method=xai_data.get("method"),
+            xai_explanation_text=xai_data.get("explanation_text"),
+            xai_overlap_percentage=xai_data.get("overlap_percentage"),
+            quality_warnings=data.get("quality_warnings"),
             clinical_insight=insight,
             report_number=report_number,
             version=version_number,

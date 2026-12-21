@@ -33,18 +33,22 @@ class OpenCVTumorAnalyzer(ITumorAnalyzer):
         self,
         mask: np.ndarray,
         original_image: Optional[np.ndarray] = None,
-        pixel_spacing_mm: float = 1.0,
+        pixel_spacing_mm: Optional[float] = 1.0,
     ) -> TumorAnalysisResult:
         """Analyzes a predicted tumor mask to calculate metrics.
 
         Args:
             mask: Binary segmentation mask (values > 0 represent tumor).
             original_image: Optional original image to estimate brain region.
-            pixel_spacing_mm: Spacing factor.
+            pixel_spacing_mm: Physical spacing factor in mm/px, or None/0.0 when uncalibrated.
 
         Returns:
             TumorAnalysisResult object.
         """
+        if pixel_spacing_mm is not None and pixel_spacing_mm < 0:
+            raise ValueError("pixel_spacing_mm must be positive when provided.")
+        is_calibrated_spacing = pixel_spacing_mm is not None and pixel_spacing_mm > 0.0
+
         # Ensure mask is a 2D numpy array
         if len(mask.shape) == 3:
             mask_2d = mask[:, :, 0]
@@ -57,9 +61,13 @@ class OpenCVTumorAnalyzer(ITumorAnalyzer):
         # 1. Tumor pixel count
         tumor_pixel_count = int(np.sum(binary_mask))
 
-        # 2. Tumor area in mm^2 (spacing * spacing * pixel_count)
-        pixel_area_mm2 = pixel_spacing_mm * pixel_spacing_mm
-        tumor_area_mm2 = float(tumor_pixel_count * pixel_area_mm2)
+        # 2. Tumor area in mm^2 only when physical pixel spacing is calibrated
+        if is_calibrated_spacing:
+            pixel_area_mm2: Optional[float] = float(pixel_spacing_mm) * float(pixel_spacing_mm)
+            tumor_area_mm2 = float(tumor_pixel_count * pixel_area_mm2)
+        else:
+            pixel_area_mm2 = None
+            tumor_area_mm2 = 0.0
 
         # 3. Tumor percentage of total image
         total_pixels = mask_2d.size
@@ -100,11 +108,15 @@ class OpenCVTumorAnalyzer(ITumorAnalyzer):
         # 6. Extract detailed statistics if tumor exists
         stats = None
         if tumor_pixel_count > 0:
-            stats = self.stats_engine.compute_stats(binary_mask, pixel_spacing_mm)
+            stats = self.stats_engine.compute_stats(
+                binary_mask, float(pixel_spacing_mm) if is_calibrated_spacing else 0.0
+            )
 
         metadata: Dict[str, Any] = {
-            "pixel_spacing_mm": pixel_spacing_mm,
+            "pixel_spacing_mm": float(pixel_spacing_mm) if is_calibrated_spacing else None,
             "pixel_area_mm2": pixel_area_mm2,
+            "is_calibrated_spacing": is_calibrated_spacing,
+            "calibration_status": "Calibrated" if is_calibrated_spacing else "Uncalibrated (pixel measurements only)",
             "total_image_pixels": total_pixels,
         }
 

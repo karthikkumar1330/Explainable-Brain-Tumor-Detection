@@ -80,14 +80,25 @@ class ReportDataBuilder:
         perimeter = None
         quality_score = None
         quality_category = None
+        pixel_count = 0
+        pixel_spacing_mm = getattr(report.patient_info, "pixel_spacing_mm", None)
+        is_calibrated_spacing = True
 
         if report.segmentation_metrics:
             tumor_area = report.segmentation_metrics.tumor_area_mm2
             tumor_pct = report.segmentation_metrics.tumor_percentage_brain
+            pixel_count = getattr(report.segmentation_metrics, "pixel_count", 0)
+            seg_meta = getattr(report.segmentation_metrics, "metadata", None) or {}
+            if "is_calibrated_spacing" in seg_meta:
+                is_calibrated_spacing = bool(seg_meta["is_calibrated_spacing"])
+            elif pixel_spacing_mm is not None and pixel_spacing_mm <= 0.0:
+                is_calibrated_spacing = False
+            if "pixel_spacing_mm" in seg_meta:
+                pixel_spacing_mm = seg_meta["pixel_spacing_mm"]
             quality_score = getattr(report.segmentation_metrics, "quality_score", None)
             quality_category = getattr(report.segmentation_metrics, "quality_category", None)
             if report.segmentation_metrics.stats:
-                perimeter = report.segmentation_metrics.stats.perimeter_mm
+                perimeter = report.segmentation_metrics.stats.perimeter_mm if is_calibrated_spacing else None
 
         segmentation_result = SegmentationResult(
             segmentation_status=seg_status,
@@ -97,6 +108,9 @@ class ReportDataBuilder:
             quality_score=quality_score,
             quality_category=quality_category,
             segmentation_mask_path=report.segmentation_mask_path,
+            pixel_count=pixel_count,
+            pixel_spacing_mm=pixel_spacing_mm,
+            is_calibrated_spacing=is_calibrated_spacing,
         )
 
         # 5. Extract Shape Statistics

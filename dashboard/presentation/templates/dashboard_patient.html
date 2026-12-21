@@ -1766,10 +1766,10 @@
                             <span class="mt-0.5">${iconHtml}</span>
                             <div class="min-w-0 flex-1">
                                 <div class="font-extrabold text-slate-200 truncate flex items-center gap-1.5">
-                                    ${item.title}
+                                    ${escapeHtml(item.title)}
                                     ${!item.is_read ? '<span class="h-1.5 w-1.5 rounded-full bg-sky-500 animate-ping"></span>' : ''}
                                 </div>
-                                <div class="text-slate-400 mt-0.5 break-words font-medium line-clamp-3">${item.message}</div>
+                                <div class="text-slate-400 mt-0.5 break-words font-medium line-clamp-3">${escapeHtml(item.message)}</div>
                                 <div class="text-[9px] text-slate-500 mt-1 font-semibold">${formattedTime}</div>
                             </div>
                         </div>
@@ -2802,6 +2802,16 @@
         function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
         function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
 
+        function escapeHtml(text) {
+            if (text === null || text === undefined) return "";
+            return String(text)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
         function getCookie(name) {
             const value = `; ${document.cookie}`;
             const parts = value.split(`; ${name}=`);
@@ -3123,7 +3133,7 @@
                             const profileData = await resProfile.json();
                             const doc = profileData.assigned_doctor;
                             if (doc && doc.name) {
-                                document.getElementById('stat-physician').innerHTML = `${doc.name}<div class="text-[10px] text-slate-400 font-medium mt-0.5">${doc.email}</div>`;
+                                document.getElementById('stat-physician').innerHTML = `${escapeHtml(doc.name)}<div class="text-[10px] text-slate-400 font-medium mt-0.5">${escapeHtml(doc.email)}</div>`;
                             } else {
                                 document.getElementById('stat-physician').innerText = "Not Assigned";
                             }
@@ -3161,8 +3171,12 @@
                 elSev.className = data.rule_based_severity.toLowerCase() === 'high' ? 'font-extrabold text-red-400 text-sm' :
                                   data.rule_based_severity.toLowerCase() === 'medium' ? 'font-extrabold text-amber-400 text-sm' :
                                   'font-extrabold text-emerald-400 text-sm';
-                const isSegFailed = data.predicted_class !== "No Tumor" && data.tumor_area_mm2 <= 0;
-                document.getElementById("modal-area").innerText = isSegFailed ? "N/A" : `${data.tumor_area_mm2.toFixed(2)} mm²`;
+                const isUncalibrated = data.is_calibrated_spacing === false || data.pixel_spacing_mm === 0;
+                const hasPixels = (data.tumor_pixel_count || 0) > 0;
+                const isSegFailed = data.predicted_class !== "No Tumor" && data.tumor_area_mm2 <= 0 && !isUncalibrated;
+                document.getElementById("modal-area").innerText = (isUncalibrated && hasPixels)
+                    ? `Uncalibrated (${data.tumor_pixel_count} px)`
+                    : (isSegFailed ? "N/A" : `${data.tumor_area_mm2.toFixed(2)} mm²`);
                 document.getElementById("modal-rule-desc").innerText = data.severity_rule_description;
                 document.getElementById("modal-pdf-link").href = `/api/report/${data.report_id}/pdf`;
                 document.getElementById("modal-json-link").href = `/api/report/${data.report_id}/json`;
@@ -3222,20 +3236,21 @@
                 return;
             }
             records.forEach(r => {
-                const severityStyle = r.rule_based_severity.toLowerCase() === 'high' ? 'badge badge-error' :
-                                      r.rule_based_severity.toLowerCase() === 'medium' ? 'badge badge-warning' :
+                const sevVal = (r.rule_based_severity || 'LOW').toLowerCase();
+                const severityStyle = sevVal === 'high' ? 'badge badge-error' :
+                                      sevVal === 'medium' ? 'badge badge-warning' :
                                       'badge badge-success';
 
                 tbody.innerHTML += `
                 <tr class="table-row-hover">
                     <td class="p-4 font-bold text-slate-300 font-mono">#${r.report_id}</td>
-                    <td class="p-4 text-slate-400 font-medium text-xs">${r.scan_date}</td>
+                    <td class="p-4 text-slate-400 font-medium text-xs">${escapeHtml(r.scan_date)}</td>
                     <td class="p-4 font-extrabold text-slate-100 text-xs">
-                        <i class="fa-solid fa-brain text-emerald-400 mr-1.5"></i> ${r.predicted_class}
+                        <i class="fa-solid fa-brain text-emerald-400 mr-1.5"></i> ${escapeHtml(r.predicted_class)}
                     </td>
                     <td class="p-4">
                         <span class="${severityStyle}">
-                            ${r.rule_based_severity}
+                            ${escapeHtml(r.rule_based_severity || 'LOW')}
                         </span>
                     </td>
                     <td class="p-4 text-center font-bold">

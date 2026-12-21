@@ -23,7 +23,8 @@ class ConfidenceConsistencyChecker:
         uncalibrated_confidence: Optional[float],
         tumor_area_mm2: float,
         pixel_count: int,
-        probabilities: Optional[Dict[str, float]] = None
+        probabilities: Optional[Dict[str, float]] = None,
+        is_calibrated_spacing: bool = True,
     ) -> ConsistencyReport:
         """Cross-references prediction scores and morphology metrics to output quality warnings."""
         warnings: List[str] = []
@@ -35,7 +36,8 @@ class ConfidenceConsistencyChecker:
 
         # Case 1: High confidence of tumor but empty or negligible segmentation (False Positive Risk)
         if is_tumor_class and (confidence_score >= self.high_conf_threshold):
-            if (pixel_count == 0) or (tumor_area_mm2 < self.min_tumor_area_mm2):
+            area_too_small = is_calibrated_spacing and (tumor_area_mm2 < self.min_tumor_area_mm2)
+            if (pixel_count == 0) or area_too_small:
                 msg = (
                     f"High confidence ({confidence_score:.1%}) for tumor type '{predicted_class}' "
                     f"but segmentation mask is empty or negligible ({tumor_area_mm2:.2f} mm²). "

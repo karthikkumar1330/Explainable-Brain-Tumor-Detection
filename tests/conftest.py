@@ -1,5 +1,31 @@
 import os
+import tempfile
 import pytest
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolate_pytest_session_db():
+    """Ensure pytest never reads or writes the live outputs/clinical_reports.db."""
+    with tempfile.TemporaryDirectory(prefix="aurascan_pytest_db_") as tmpdir:
+        session_db = os.path.join(tmpdir, "pytest_session.db")
+        prev_db_env = os.environ.get("DB_PATH")
+        os.environ["DB_PATH"] = session_db
+        try:
+            from api.infrastructure import routes as api_routes
+            from api.routes import auth_routes
+            api_routes.DEFAULT_DB_PATH = session_db
+            auth_routes.DEFAULT_DB_PATH = session_db
+        except ImportError:
+            pass
+
+        yield session_db
+
+        if prev_db_env is not None and os.path.basename(prev_db_env) != "clinical_reports.db":
+            os.environ["DB_PATH"] = prev_db_env
+        elif "DB_PATH" in os.environ:
+            del os.environ["DB_PATH"]
+
+
 @pytest.fixture(autouse=True)
 def manage_auto_assign_env(request):
     """Autouse fixture to set/unset DISABLE_TEST_AUTO_ASSIGN based on the test module name to prevent environment leakage."""
@@ -33,9 +59,10 @@ def manage_auto_assign_env(request):
 
 
 @pytest.fixture(autouse=True)
-def clean_db_path_env(request):
-    """Autouse fixture to clean leaked DB_PATH pointing to production clinical_reports.db,
+def clean_db_path_env(request, isolate_pytest_session_db):
+    """Autouse fixture to prevent leaked DB_PATH pointing to live clinical_reports.db,
     and dynamically propagate self.db_path to os.environ['DB_PATH'] and route configurations."""
+    session_db = isolate_pytest_session_db
     instance = request.instance
     if instance and hasattr(instance, "setUp"):
         original_setup = instance.setUp
@@ -43,7 +70,7 @@ def clean_db_path_env(request):
         def wrapped_setup(*args, **kwargs):
             original_setup(*args, **kwargs)
             db_path = getattr(instance, "db_path", None)
-            if db_path:
+            if db_path and os.path.basename(db_path) != "clinical_reports.db":
                 os.environ["DB_PATH"] = db_path
                 try:
                     from api.infrastructure import routes as api_routes
@@ -55,11 +82,18 @@ def clean_db_path_env(request):
 
         instance.setUp = wrapped_setup
 
-    original_db_path = os.environ.get("DB_PATH")
-    if original_db_path and "clinical_reports.db" in original_db_path:
-        del os.environ["DB_PATH"]
+    cur_db = os.environ.get("DB_PATH")
+    if not cur_db or os.path.basename(cur_db) == "clinical_reports.db":
+        os.environ["DB_PATH"] = session_db
 
     yield
 
-    if original_db_path and "clinical_reports.db" in original_db_path:
-        os.environ["DB_PATH"] = original_db_path
+    # Restore session temp DB after tearDown() in case a test reset DEFAULT_DB_PATH
+    os.environ["DB_PATH"] = session_db
+    try:
+        from api.infrastructure import routes as api_routes
+        from api.routes import auth_routes
+        api_routes.DEFAULT_DB_PATH = session_db
+        auth_routes.DEFAULT_DB_PATH = session_db
+    except ImportError:
+        pass

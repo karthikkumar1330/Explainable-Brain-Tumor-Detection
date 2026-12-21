@@ -1,5 +1,7 @@
+import os
 import sqlite3
 import datetime
+import threading
 import uuid
 import logging
 from typing import Optional, List, Dict, Any
@@ -11,15 +13,43 @@ from security.infrastructure.password import PasswordHasher
 class SQLiteUserRepository(IUserRepository):
     """SQLite persistence layer for users, auth tokens, session revocations, and audit logs."""
 
+    _initialized_dbs: set = set()
+    _init_lock = threading.Lock()
+
+    @classmethod
+    def reset_init_cache(cls, db_path: Optional[str] = None) -> None:
+        with cls._init_lock:
+            if db_path is None:
+                cls._initialized_dbs.clear()
+            else:
+                cls._initialized_dbs.discard(os.path.abspath(db_path))
+
     def __init__(self, db_path: str, logger: Optional[logging.Logger] = None) -> None:
         self.db_path = db_path
         self.logger = logger or logging.getLogger("security_repo")
 
     def _get_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         return conn
+
+    def _db_file_fingerprint(self) -> Optional[tuple]:
+        if self.db_path == ":memory:" or not os.path.exists(self.db_path):
+            return None
+        st = os.stat(self.db_path)
+        if st.st_size == 0:
+            return None
+        return (os.path.abspath(self.db_path), st.st_ino, st.st_ctime_ns)
+
+    def ensure_initialized(self) -> None:
+        """Fast hot-path guard: initializes security tables once per DB file instance."""
+        fp = self._db_file_fingerprint()
+        if fp is not None:
+            with self._init_lock:
+                if fp in self._initialized_dbs:
+                    return
+        self.initialize_security_tables()
 
     def initialize_security_tables(self) -> None:
         """Creates security schema tables if they do not exist. Cleans old schemas if google_id is present."""
@@ -391,6 +421,10 @@ class SQLiteUserRepository(IUserRepository):
                 self.logger.warning(f"Could not create audit log triggers: {trigger_err}")
 
             conn.commit()
+            fp = self._db_file_fingerprint()
+            if fp is not None:
+                with self._init_lock:
+                    self._initialized_dbs.add(fp)
             self.logger.info("Security database tables initialized successfully.")
         except Exception as e:
             conn.rollback()

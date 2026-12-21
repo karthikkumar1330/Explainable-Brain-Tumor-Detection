@@ -2,6 +2,7 @@ import sqlite3
 import datetime
 import logging
 import os
+import threading
 from typing import List, Dict, Any, Optional
 from clinical_reporting.domain.entities import ClinicalReport
 from persistence.domain.interfaces import IPersistenceRepository
@@ -9,6 +10,17 @@ from persistence.domain.interfaces import IPersistenceRepository
 
 class SQLitePersistenceRepository(IPersistenceRepository):
     """SQLite implementation of the persistence repository layer."""
+
+    _initialized_dbs: set = set()
+    _init_lock = threading.Lock()
+
+    @classmethod
+    def reset_init_cache(cls, db_path: Optional[str] = None) -> None:
+        with cls._init_lock:
+            if db_path is None:
+                cls._initialized_dbs.clear()
+            else:
+                cls._initialized_dbs.discard(os.path.abspath(db_path))
 
     def __init__(self, db_path: str, logger: Optional[logging.Logger] = None) -> None:
         """Initializes the SQLite repository.
@@ -22,15 +34,14 @@ class SQLitePersistenceRepository(IPersistenceRepository):
 
     def _get_connection(self) -> sqlite3.Connection:
         """Creates a database connection with foreign keys and performance pragmas enabled."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
 
         # Enforce foreign keys
         conn.execute("PRAGMA foreign_keys = ON;")
 
-        # Optimize writes and read-concurrency using WAL mode
+        # Per-connection performance pragmas (WAL mode is set once during initialize_db)
         try:
-            conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute("PRAGMA synchronous = NORMAL;")
             conn.execute("PRAGMA cache_size = -2000;")
             conn.execute("PRAGMA temp_store = MEMORY;")
@@ -38,6 +49,23 @@ class SQLitePersistenceRepository(IPersistenceRepository):
             pass
 
         return conn
+
+    def _db_file_fingerprint(self) -> Optional[tuple]:
+        if self.db_path == ":memory:" or not os.path.exists(self.db_path):
+            return None
+        st = os.stat(self.db_path)
+        if st.st_size == 0:
+            return None
+        return (os.path.abspath(self.db_path), st.st_ino, st.st_ctime_ns)
+
+    def ensure_initialized(self) -> None:
+        """Fast hot-path guard: initializes DB schema once per DB file instance."""
+        fp = self._db_file_fingerprint()
+        if fp is not None:
+            with self._init_lock:
+                if fp in self._initialized_dbs:
+                    return
+        self.initialize_db()
 
     def initialize_db(self) -> None:
         """Initializes the database schema tables and optimization indices."""
@@ -666,12 +694,26 @@ class SQLitePersistenceRepository(IPersistenceRepository):
 
         # Initialize security tables and bootstrap admin
         try:
+            conn_wal = self._get_connection()
+            try:
+                conn_wal.execute("PRAGMA journal_mode = WAL;")
+            finally:
+                conn_wal.close()
+        except Exception:
+            pass
+
+        try:
             from security.infrastructure.repository import SQLiteUserRepository
             user_repo = SQLiteUserRepository(db_path=self.db_path, logger=self.logger)
             user_repo.initialize_security_tables()
             user_repo.bootstrap_admin()
         except Exception as sec_err:
             self.logger.warning(f"Could not initialize security tables: {sec_err}")
+
+        fp = self._db_file_fingerprint()
+        if fp is not None:
+            with self._init_lock:
+                self._initialized_dbs.add(fp)
 
 
     def save_report(self, report: ClinicalReport, output_dir: str) -> int:
@@ -718,6 +760,16 @@ class SQLitePersistenceRepository(IPersistenceRepository):
                 ))
 
                 # 2. Insert Scan Record
+                pixel_spacing_val = getattr(report.patient_info, "pixel_spacing_mm", None)
+                if pixel_spacing_val is None and report.segmentation_metrics is not None:
+                    seg_meta = getattr(report.segmentation_metrics, "metadata", None) or {}
+                    pixel_spacing_val = seg_meta.get("pixel_spacing_mm")
+                if pixel_spacing_val is None:
+                    self.logger.warning(
+                        "pixel_spacing_mm is unknown for scan (patient=%s); storing 0.0 sentinel instead of assuming 1.0 mm/px.",
+                        report.patient_info.patient_id,
+                    )
+                    pixel_spacing_val = 0.0
                 scan_sql = """
                 INSERT INTO mri_scans (patient_id, image_path, pixel_spacing_mm, ref_physician, scan_date, created_at)
                 VALUES (?, ?, ?, ?, ?, ?);
@@ -725,7 +777,7 @@ class SQLitePersistenceRepository(IPersistenceRepository):
                 cursor = conn.execute(scan_sql, (
                     report.patient_info.patient_id,
                     report.original_image_path,
-                    report.processing_summary.segmentation_latency_sec, # placeholder spatial spacing or actual
+                    float(pixel_spacing_val),
                     report.patient_info.ref_physician,
                     report.patient_info.scan_date,
                     now_str
@@ -1247,30 +1299,32 @@ class SQLitePersistenceRepository(IPersistenceRepository):
             cursor.execute(perceptual_query)
             rows = cursor.fetchall()
 
-            # Helper to calculate hamming distance between two hex-string hashes
-            def hamming_distance(h1: str, h2: str) -> int:
-                if len(h1) != len(h2):
-                    return 64  # mismatch length, maximum distance
+            # Helper to calculate hamming distance using native int.bit_count()
+            p_int = None
+            p_len = len(p_hash) if p_hash else 0
+            if p_hash:
                 try:
-                    bin1 = bin(int(h1, 16))[2:].zfill(64)
-                    bin2 = bin(int(h2, 16))[2:].zfill(64)
-                    return sum(c1 != c2 for c1, c2 in zip(bin1, bin2))
+                    p_int = int(p_hash, 16)
                 except ValueError:
-                    return 64
+                    p_int = None
 
-            for row in rows:
-                db_phash = row["p_hash"]
-                if not db_phash or not p_hash:
-                    continue
-                dist = hamming_distance(db_phash, p_hash)
-                if dist <= 2:  # Extremely high similarity threshold
-                    return {
-                        "type": "perceptual",
-                        "hash": row["file_hash"],
-                        "patient_id": row["patient_id"],
-                        "scan_date": row["scan_date"],
-                        "hamming_distance": dist
-                    }
+            if p_int is not None:
+                for row in rows:
+                    db_phash = row["p_hash"]
+                    if not db_phash or len(db_phash) != p_len:
+                        continue
+                    try:
+                        dist = (int(db_phash, 16) ^ p_int).bit_count()
+                    except ValueError:
+                        continue
+                    if dist <= 2:  # Extremely high similarity threshold
+                        return {
+                            "type": "perceptual",
+                            "hash": row["file_hash"],
+                            "patient_id": row["patient_id"],
+                            "scan_date": row["scan_date"],
+                            "hamming_distance": dist
+                        }
             return None
         except Exception as e:
             self.logger.error(f"Failed to query database for duplicates: {e}")

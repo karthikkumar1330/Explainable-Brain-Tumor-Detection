@@ -21,12 +21,15 @@ from clinical_reporting.domain.entities import ClinicalReport
 class NumberedCanvas(canvas.Canvas):
     """Canvas that draws the page numbers, running header, and educational disclaimer on every page."""
 
-    # Class-level properties to pass metadata to canvas rendering
-    report_id = "N/A"
-    brand_name = "AuraScan AI"
-    report_title = "CLINICAL REPORT"
+    # Default fallbacks (never mutated per request)
+    default_report_id = "N/A"
+    default_brand_name = "AuraScan AI"
+    default_report_title = "CLINICAL REPORT"
 
     def __init__(self, *args, **kwargs) -> None:
+        self.report_id = kwargs.pop("report_id", self.default_report_id)
+        self.brand_name = kwargs.pop("brand_name", self.default_brand_name)
+        self.report_title = kwargs.pop("report_title", self.default_report_title)
         super().__init__(*args, **kwargs)
         self._saved_page_states = []
 
@@ -132,10 +135,19 @@ class ReportLabPDFGenerator:
         )
         data = replace(data, metadata=new_metadata)
 
-        # 2. Configure canvas-level values
-        NumberedCanvas.report_id = data.metadata.report_id
-        NumberedCanvas.brand_name = data.metadata.brand_name
-        NumberedCanvas.report_title = data.metadata.report_title
+        # 2. Configure per-document canvas-level values without mutating shared class state
+        canvas_report_id = data.metadata.report_id
+        canvas_brand_name = data.metadata.brand_name
+        canvas_report_title = data.metadata.report_title
+
+        def make_canvas(*args, **kwargs):
+            return NumberedCanvas(
+                *args,
+                report_id=canvas_report_id,
+                brand_name=canvas_brand_name,
+                report_title=canvas_report_title,
+                **kwargs,
+            )
 
         # Margins: 0.75 in (54 pt) top/bottom, 0.75 in (54 pt) left/right
         doc = SimpleDocTemplate(
@@ -153,7 +165,7 @@ class ReportLabPDFGenerator:
         story = renderer.render(data)
 
         # 4. Build document
-        doc.build(story, canvasmaker=NumberedCanvas)
+        doc.build(story, canvasmaker=make_canvas)
 
         # Verify the PDF is actually written
         logger.info(f"Verifying PDF file existence check at: {output_path_obj}")
@@ -270,6 +282,10 @@ def load_or_regenerate_pdf(report_id: int, db_path: str) -> Optional[str]:
                             tumor_percentage_image=seg_data.get("tumor_percentage_image", 0.0),
                             estimated_brain_pixel_count=seg_data.get("estimated_brain_pixel_count", 50000),
                             severity_level=SeverityLevel.LOW, # placeholder
+                            metadata={
+                                "is_calibrated_spacing": seg_data.get("is_calibrated_spacing", True),
+                                "pixel_spacing_mm": seg_data.get("pixel_spacing_mm"),
+                            },
                             post_processing_applied=seg_data.get("post_processing_applied", False),
                             quality_score=seg_data.get("quality_score"),
                             quality_category=seg_data.get("quality_category"),
@@ -280,12 +296,15 @@ def load_or_regenerate_pdf(report_id: int, db_path: str) -> Optional[str]:
 
                 severity = None
                 sev_data = data.get("severity") or data.get("classification", {}) # fallback keys
-                if sev_data and "rule_based_severity" in sev_data:
+                cat_raw = sev_data.get("category") or sev_data.get("rule_based_severity") if isinstance(sev_data, dict) else None
+                if cat_raw:
                     try:
-                        cat_str = sev_data.get("rule_based_severity", "LOW")
+                        cat_upper = str(cat_raw).upper()
+                        rule_desc = sev_data.get("rule_description") or sev_data.get("severity_rule_description", "")
                         severity = SeverityAssessment(
-                            category=SeverityCategory(cat_str.upper()) if cat_str.upper() in ["LOW", "MEDIUM", "HIGH"] else SeverityCategory.LOW,
-                            rule_description=sev_data.get("severity_rule_description", "")
+                            category=SeverityCategory[cat_upper] if cat_upper in ("LOW", "MEDIUM", "HIGH") else SeverityCategory.LOW,
+                            rule_description=rule_desc,
+                            educational_disclaimer=sev_data.get("educational_disclaimer", "AI-assisted decision support only; not a standalone medical diagnosis.")
                         )
                     except Exception:
                         pass
@@ -309,6 +328,8 @@ def load_or_regenerate_pdf(report_id: int, db_path: str) -> Optional[str]:
                 over_p = files_data.get("overlay_image")
                 mask_p = files_data.get("segmentation_mask")
                 comp_p = files_data.get("comparison_image")
+                unc_p = files_data.get("uncertainty_image")
+                xai_data = data.get("explainability") or {}
 
                 report = ClinicalReport(
                     patient_info=patient,
@@ -320,7 +341,12 @@ def load_or_regenerate_pdf(report_id: int, db_path: str) -> Optional[str]:
                     heatmap_image_path=str(Path(heat_p).resolve()) if heat_p else None,
                     overlay_image_path=str(Path(over_p).resolve()) if over_p else None,
                     segmentation_mask_path=str(Path(mask_p).resolve()) if mask_p else None,
+                    uncertainty_image_path=str(Path(unc_p).resolve()) if unc_p else None,
                     comparison_image_path=str(Path(comp_p).resolve()) if comp_p else None,
+                    xai_method=xai_data.get("method"),
+                    xai_explanation_text=xai_data.get("explanation_text"),
+                    xai_overlap_percentage=xai_data.get("overlap_percentage"),
+                    quality_warnings=data.get("quality_warnings"),
                     clinical_insight=insight
                 )
 

@@ -71,7 +71,8 @@ class CentralWarningEngine:
             uncalibrated_confidence=uncalibrated_confidence,
             tumor_area_mm2=tumor_area_mm2,
             pixel_count=seg_report.pixel_count,
-            probabilities=probabilities
+            probabilities=probabilities,
+            is_calibrated_spacing=(pixel_spacing_mm is not None and pixel_spacing_mm > 0),
         )
         all_warnings.extend(consistency_report.warnings)
 

@@ -52,13 +52,14 @@ class PyTorchXAIEngine(IXAIEngine):
         if grad_output[0] is not None:
             self.gradients = grad_output[0].detach()
 
-    def _run_forward_backward(self, image_tensor: torch.Tensor, target_class: int) -> None:
-        """Helper to run the forward and backward passes with registered hooks."""
+    def _run_forward_backward(self, image_tensor: torch.Tensor, target_class: int, need_backward: bool = True) -> None:
+        """Helper to run forward (and optionally backward) passes with registered hooks."""
         if len(image_tensor.shape) == 3:
             image_tensor = image_tensor.unsqueeze(0)
 
         image_tensor = image_tensor.clone().to(self.device)
-        image_tensor.requires_grad = True
+        if need_backward:
+            image_tensor.requires_grad = True
 
         self.model.eval()
 
@@ -71,33 +72,35 @@ class PyTorchXAIEngine(IXAIEngine):
             handles.append(
                 self.target_layer.register_forward_hook(self._save_activation)
             )
-            # Register backward hook. Use register_full_backward_hook if available.
-            try:
-                handles.append(
-                    self.target_layer.register_full_backward_hook(self._save_gradient)
-                )
-            except AttributeError:
-                handles.append(
-                    self.target_layer.register_backward_hook(self._save_gradient)
-                )
+            if need_backward:
+                try:
+                    handles.append(
+                        self.target_layer.register_full_backward_hook(self._save_gradient)
+                    )
+                except AttributeError:
+                    handles.append(
+                        self.target_layer.register_backward_hook(self._save_gradient)
+                    )
 
-            # Forward pass
-            outputs = self.model(image_tensor)
+                outputs = self.model(image_tensor)
+                self.model.zero_grad()
 
-            # Reset gradients
-            self.model.zero_grad()
+                num_classes = outputs.shape[1]
+                if target_class < 0 or target_class >= num_classes:
+                    raise ValueError(
+                        f"Target class {target_class} is out of bounds for model with {num_classes} classes."
+                    )
 
-            num_classes = outputs.shape[1]
-            if target_class < 0 or target_class >= num_classes:
-                raise ValueError(
-                    f"Target class {target_class} is out of bounds for model with {num_classes} classes."
-                )
-
-            # Score for target class
-            score = outputs[0, target_class]
-
-            # Backward pass to compute gradients
-            score.backward()
+                score = outputs[0, target_class]
+                score.backward()
+            else:
+                with torch.inference_mode():
+                    outputs = self.model(image_tensor)
+                num_classes = outputs.shape[1]
+                if target_class < 0 or target_class >= num_classes:
+                    raise ValueError(
+                        f"Target class {target_class} is out of bounds for model with {num_classes} classes."
+                    )
 
         except Exception as e:
             raise RuntimeError(f"Error during XAI backpropagation: {e}") from e
@@ -183,9 +186,8 @@ class PyTorchXAIEngine(IXAIEngine):
         """Generates heatmap for target class using specified XAI method."""
         method_lower = method.lower()
         
-        # EigenCAM does not strictly require gradients, but running standard forward-backward
-        # is safe, unified, and populates self.activations correctly.
-        self._run_forward_backward(image_tensor, target_class)
+        # EigenCAM only needs forward activations (skip unnecessary backward pass)
+        self._run_forward_backward(image_tensor, target_class, need_backward=(method_lower != "eigencam"))
 
         if method_lower == "gradcam":
             cam_np = self._generate_gradcam()

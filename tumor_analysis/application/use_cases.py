@@ -28,7 +28,7 @@ class AnalyzeTumorUseCase:
         patient_id: str,
         tumor_class: str = "Unknown",
         original_image: Optional[np.ndarray] = None,
-        pixel_spacing_mm: float = 1.0,
+        pixel_spacing_mm: Optional[float] = 1.0,
         segmentation_failed: bool = False,
     ) -> ClinicalReportData:
         """Executes the tumor analysis and generates clinical report details.

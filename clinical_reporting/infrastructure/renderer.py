@@ -278,7 +278,9 @@ class EnterpriseReportRenderer:
             ]))
             morph_flowables.append(failed_table)
             morph_flowables.append(Spacer(1, 12))
-        elif data.classification_result.predicted_class == "No Tumor" or data.segmentation_result.tumor_area_mm2 <= 0:
+        elif data.classification_result.predicted_class == "No Tumor" or (
+            data.segmentation_result.tumor_area_mm2 <= 0 and getattr(data.segmentation_result, "pixel_count", 0) <= 0
+        ):
             callout_style = ParagraphStyle(
                 name='EntNoTumorText',
                 parent=self.body_style,
@@ -299,6 +301,18 @@ class EnterpriseReportRenderer:
             morph_hdr_style = ParagraphStyle('morph_hdr', parent=self.meta_label_style, textColor=colors.white, alignment=1)
             morph_val_style = ParagraphStyle('morph_val', parent=self.body_style, alignment=1)
 
+            is_cal_sp = getattr(data.segmentation_result, "is_calibrated_spacing", True)
+            px_cnt = getattr(data.segmentation_result, "pixel_count", 0)
+            area_text = (
+                f"{data.segmentation_result.tumor_area_mm2:.2f} mm²"
+                if is_cal_sp
+                else f"Uncalibrated ({px_cnt:,} px)"
+            )
+            perim_text = (
+                f"{data.segmentation_result.perimeter_mm:.2f} mm"
+                if (is_cal_sp and data.segmentation_result.perimeter_mm)
+                else ("Uncalibrated (N/A)" if not is_cal_sp else "N/A")
+            )
             morph_data = [
                 [
                     Paragraph("Estimated Tumor Area", morph_hdr_style),
@@ -306,9 +320,9 @@ class EnterpriseReportRenderer:
                     Paragraph("Tumor Perimeter", morph_hdr_style)
                 ],
                 [
-                    Paragraph(f"{data.segmentation_result.tumor_area_mm2:.2f} mm²", morph_val_style),
+                    Paragraph(area_text, morph_val_style),
                     Paragraph(f"{data.segmentation_result.tumor_percentage_brain:.4f}%", morph_val_style),
-                    Paragraph(f"{data.segmentation_result.perimeter_mm:.2f} mm" if data.segmentation_result.perimeter_mm else "N/A", morph_val_style)
+                    Paragraph(perim_text, morph_val_style)
                 ]
             ]
             morph_table = Table(morph_data, colWidths=[168, 168, 168])

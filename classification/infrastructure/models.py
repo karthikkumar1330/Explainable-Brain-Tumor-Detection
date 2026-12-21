@@ -194,12 +194,11 @@ class PyTorchModelAdapter(IModelAdapter):
         image_tensor = image_tensor.to(self.device)
 
         device_type = self.device.type
-        is_autocast_supported = device_type in ["cuda", "cpu"]
+        is_autocast_supported = device_type == "cuda"
 
         with torch.inference_mode():
             if is_autocast_supported:
-                dtype = torch.float16 if device_type == "cuda" else torch.bfloat16
-                with torch.amp.autocast(device_type=device_type, dtype=dtype):
+                with torch.amp.autocast(device_type="cuda", dtype=torch.float16):
                     outputs = self.model(image_tensor)
             else:
                 outputs = self.model(image_tensor)

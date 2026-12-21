@@ -10,11 +10,13 @@ class Role(str, Enum):
     PATIENT = "patient"
 
     @classmethod
-    def from_string(cls, role_str: str) -> "Role":
+    def from_string(cls, role_str: str, default: Optional["Role"] = None) -> "Role":
         try:
-            return cls(role_str.lower().strip())
+            return cls(str(role_str).lower().strip())
         except ValueError:
-            return cls.PATIENT
+            if default is not None:
+                return default
+            raise ValueError(f"Invalid role '{role_str}'. Allowed roles: {[r.value for r in cls]}")
 
 
 class TokenType(str, Enum):

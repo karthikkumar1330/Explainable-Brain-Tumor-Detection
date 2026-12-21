@@ -49,8 +49,8 @@ class ExplainabilityValidator:
                 )
                 warnings.append(msg)
 
-        # 3. Spatial discrepancy distance check
-        if has_tumor:
+        # 3. Spatial discrepancy distance check (only when physical pixel spacing is calibrated)
+        if has_tumor and pixel_spacing_mm is not None and pixel_spacing_mm > 0:
             try:
                 # Calculate weighted center of mass for Grad-CAM activation heatmap
                 h, w = heatmap.shape[:2]

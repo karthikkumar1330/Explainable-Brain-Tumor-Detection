@@ -1,13 +1,13 @@
 import os
 import sqlite3
 import shutil
+import tempfile
 import time
 import datetime
 import cv2
 import yaml
 import numpy as np
 import torch
-import albumentations as A
 import logging
 from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, Query, Form
 from fastapi.responses import FileResponse, JSONResponse
@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from typing import Optional, List, Any, Dict
 
 from classification.config import ClassificationConfig
+from classification.domain.entities import PredictionResult
 from classification.infrastructure.models import EfficientNetB0Model, PyTorchModelAdapter
 from classification.predict_cls import preprocess_image as preprocess_classification_image
 from classification.application.use_cases import PredictUseCase, ExplainPredictionUseCase
@@ -112,6 +113,52 @@ segmentation_model_provenance_id = None
 
 logger = logging.getLogger("api_routes")
 
+ALLOWED_MRI_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff"}
+
+
+def _sanitize_upload_filename(filename: Optional[str], default: str = "upload_scan.png") -> str:
+    """Strips directory components from uploaded filenames to prevent path traversal."""
+    base = os.path.basename((filename or "").replace("\\", "/")).strip()
+    if not base or base in (".", ".."):
+        return default
+    return base
+
+
+def _validate_safe_mri_filepath(filepath: str) -> str:
+    """Validates that filepath is a permitted MRI image inside allowed workspace/temp directories."""
+    if not filepath or not isinstance(filepath, str):
+        raise HTTPException(status_code=400, detail="Invalid MRI file path.")
+
+    real_target = os.path.realpath(filepath)
+    allowed_roots = [
+        os.path.realpath(TEMP_UPLOAD_DIR),
+        os.path.realpath(OUTPUT_REPORTS_DIR),
+        os.path.realpath("uploads"),
+        os.path.realpath("inputs"),
+        os.path.realpath("outputs"),
+        os.path.realpath(tempfile.gettempdir()),
+    ]
+    in_allowed_root = False
+    for root in allowed_roots:
+        try:
+            if os.path.commonpath([real_target, root]) == root:
+                in_allowed_root = True
+                break
+        except ValueError:
+            continue
+
+    if not in_allowed_root:
+        raise HTTPException(status_code=400, detail="Target MRI file path is outside permitted directories.")
+
+    ext = os.path.splitext(real_target)[1].lower()
+    if ext not in ALLOWED_MRI_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Target MRI file extension is not supported.")
+
+    if not os.path.isfile(real_target):
+        raise HTTPException(status_code=400, detail="Target MRI file path not found.")
+
+    return real_target
+
 
 def _calculate_file_sha256(filepath: str) -> str:
     import hashlib
@@ -124,7 +171,7 @@ def _calculate_file_sha256(filepath: str) -> str:
 
     sha256_hash = hashlib.sha256()
     with open(filepath, "rb") as f:
-        for byte_block in iter(lambda: f.read(4096), b""):
+        for byte_block in iter(lambda: f.read(1048576), b""):
             sha256_hash.update(byte_block)
     return sha256_hash.hexdigest().lower()
 
@@ -278,8 +325,11 @@ def upload_mri_file(
 ):
     """API Endpoint: Receives a raw brain MRI image slice upload and validates it."""
     os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
-    temp_filename = f"upload_{int(time.time())}_{file.filename}"
-    temp_filepath = os.path.join(TEMP_UPLOAD_DIR, temp_filename)
+    safe_name = _sanitize_upload_filename(file.filename)
+    temp_filename = f"upload_{int(time.time())}_{safe_name}"
+    temp_filepath = os.path.realpath(os.path.join(TEMP_UPLOAD_DIR, temp_filename))
+    if os.path.commonpath([temp_filepath, os.path.realpath(TEMP_UPLOAD_DIR)]) != os.path.realpath(TEMP_UPLOAD_DIR):
+        raise HTTPException(status_code=400, detail="Invalid upload filename.")
 
     from security.infrastructure.repository import SQLiteUserRepository
     from security.domain.entities import SecurityAuditLog
@@ -463,8 +513,7 @@ def run_classification(filepath: str, current_user: User = Depends(require_roles
     Args:
         filepath: Full path of the cached scan image.
     """
-    if not os.path.exists(filepath):
-        raise HTTPException(status_code=400, detail="Target MRI file path not found.")
+    filepath = _validate_safe_mri_filepath(filepath)
 
     try:
         config_cls = ClassificationConfig()
@@ -483,8 +532,7 @@ def run_classification(filepath: str, current_user: User = Depends(require_roles
 @router.post("/segmentation")
 def run_segmentation(filepath: str, current_user: User = Depends(require_roles([Role.ADMIN, Role.DOCTOR]))):
     """API Endpoint: Renders brain tumor segmentation mask using UNeXt model."""
-    if not os.path.exists(filepath):
-        raise HTTPException(status_code=400, detail="Target MRI file path not found.")
+    filepath = _validate_safe_mri_filepath(filepath)
 
     try:
         img_bgr = cv2.imread(filepath, cv2.IMREAD_COLOR)
@@ -498,12 +546,11 @@ def run_segmentation(filepath: str, current_user: User = Depends(require_roles([
         input_tensor_seg = input_tensor_seg.to(device)
 
         device_type = device.type
-        is_autocast_supported = device_type in ["cuda", "cpu"]
+        is_autocast_supported = device_type == "cuda"
 
         with torch.inference_mode():
             if is_autocast_supported:
-                dtype = torch.float16 if device_type == "cuda" else torch.bfloat16
-                with torch.amp.autocast(device_type=device_type, dtype=dtype):
+                with torch.amp.autocast(device_type="cuda", dtype=torch.float16):
                     output_seg = model_seg(input_tensor_seg)
             else:
                 output_seg = model_seg(input_tensor_seg)
@@ -558,8 +605,7 @@ def run_segmentation(filepath: str, current_user: User = Depends(require_roles([
 @router.post("/explainability")
 def run_explainability(filepath: str, target_class: int = 1, method: str = "gradcam", current_user: User = Depends(require_roles([Role.ADMIN, Role.DOCTOR]))):
     """API Endpoint: Runs Explainable AI 2.0 attention heatmap on target classification index."""
-    if not os.path.exists(filepath):
-        raise HTTPException(status_code=400, detail="Target MRI file path not found.")
+    filepath = _validate_safe_mri_filepath(filepath)
 
     try:
         img_bgr = cv2.imread(filepath, cv2.IMREAD_COLOR)
@@ -737,8 +783,7 @@ def generate_clinical_report_pipeline(
         finally:
             conn.close()
 
-    if not os.path.exists(filepath):
-        raise HTTPException(status_code=400, detail="Target upload MRI file path not found.")
+    filepath = _validate_safe_mri_filepath(filepath)
 
     t_endpoint_start = time.time()
     timeline = {}
@@ -973,8 +1018,7 @@ def _run_single_report_pipeline(
         timeline["Classification"] = time.time() - t_endpoint_start
         timeline["Calibration"] = time.time() - t_endpoint_start
 
-        # 2. Explainability (XAI 2.0)
-        t_cam = time.time()
+        # 2. Explainability (XAI 2.0) setup
         from explainable_ai.infrastructure.services import PyTorchXAIEngine
         from explainable_ai.application.use_cases import GenerateExplanationUseCase
         from explainable_ai.infrastructure.visualization import overlay_tumor_contour
@@ -1001,11 +1045,6 @@ def _run_single_report_pipeline(
                 self.heatmap = np.zeros((img_bgr.shape[0], img_bgr.shape[1]), dtype=np.float32)
 
         def run_xai():
-            heatmap_raw = xai_engine.generate_explanation(
-                image_tensor=image_tensor_cls,
-                target_class=classification_result.label,
-                method=xai_param
-            )
             xai_use_case = GenerateExplanationUseCase(xai_engine=xai_engine)
             xai_res = xai_use_case.execute(
                 image_tensor=image_tensor_cls,
@@ -1013,7 +1052,6 @@ def _run_single_report_pipeline(
                 method=xai_param,
                 tumor_mask=final_mask
             )
-            object.__setattr__(xai_res, "heatmap_raw", heatmap_raw)
             return xai_res
 
         # 3. Segmentation (B6.12 Retry & CPU fallback)
@@ -1026,12 +1064,11 @@ def _run_single_report_pipeline(
         try:
             input_tensor_seg_dev = input_tensor_seg.to(device)
             device_type = device.type
-            is_autocast_supported = device_type in ["cuda", "cpu"]
+            is_autocast_supported = device_type == "cuda"
 
             with torch.inference_mode():
                 if is_autocast_supported:
-                    dtype = torch.float16 if device_type == "cuda" else torch.bfloat16
-                    with torch.amp.autocast(device_type=device_type, dtype=dtype):
+                    with torch.amp.autocast(device_type="cuda", dtype=torch.float16):
                         output_seg = model_seg(input_tensor_seg_dev)
                 else:
                     output_seg = model_seg(input_tensor_seg_dev)
@@ -1085,6 +1122,7 @@ def _run_single_report_pipeline(
         timeline["Segmentation"] = time.time() - t_endpoint_start
 
         # Now run XAI using the post-processed segmentation mask
+        t_cam = time.time()
         xai_result, xai_warns = recovery.execute_graceful_stage(
             stage_name="Grad-CAM Explanation Generation",
             stage_fn=run_xai,
@@ -1238,6 +1276,7 @@ def _run_single_report_pipeline(
             gender=intake.gender,
             scan_date=datetime.date.today().strftime("%Y-%m-%d"),
             ref_physician=intake.ref_physician,
+            pixel_spacing_mm=intake.pixel_spacing_mm,
         )
 
         total_exec_time = time.time() - t_start
@@ -1362,7 +1401,7 @@ def _run_single_report_pipeline(
 
         # 7. Database Persistence
         db_repo = SQLitePersistenceRepository(db_path=DEFAULT_DB_PATH)
-        db_repo.initialize_db()
+        db_repo.ensure_initialized()
         report_db_id = db_repo.save_report(clinical_report, output_dir=OUTPUT_REPORTS_DIR)
 
 
@@ -1532,7 +1571,7 @@ async def generate_clinical_report_batch(
     age: int = Form(...),
     gender: str = Form("Female"),
     ref_physician: str = Form("Dr. Unknown"),
-    pixel_spacing_mm: float = Form(1.0),
+    pixel_spacing_mm: Optional[float] = Form(None),
     xai_method: Optional[str] = Form("gradcam"),
     ensemble_mode: Optional[str] = Form("false"),
     confirm_override: bool = Form(False),
@@ -1602,6 +1641,9 @@ async def generate_clinical_report_batch(
             raise HTTPException(status_code=500, detail="Internal server error checking patient authorization.")
         finally:
             conn.close()
+
+    if pixel_spacing_mm is not None and pixel_spacing_mm <= 0.0:
+        raise HTTPException(status_code=400, detail="pixel_spacing_mm must be greater than 0 when provided.")
 
     if not files:
         raise HTTPException(status_code=400, detail="No files provided in batch.")
@@ -1704,8 +1746,9 @@ async def generate_clinical_report_batch(
 
         # Save to temp file
         os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
-        temp_filename = f"batch_{batch_id}_{int(time.time())}_{filename}"
-        temp_filepath = os.path.join(TEMP_UPLOAD_DIR, temp_filename)
+        safe_batch_name = _sanitize_upload_filename(filename)
+        temp_filename = f"batch_{batch_id}_{int(time.time())}_{safe_batch_name}"
+        temp_filepath = os.path.realpath(os.path.join(TEMP_UPLOAD_DIR, temp_filename))
         with open(temp_filepath, "wb") as f:
             f.write(file_bytes)
 

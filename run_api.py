@@ -2,6 +2,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import argparse
+from contextlib import asynccontextmanager
 import sys
 import os
 import logging
@@ -47,11 +48,53 @@ logging.basicConfig(
 )
 logger = logging.getLogger("run_api")
 
+def on_startup() -> None:
+    """Preloads weights, initializes security tables, and logs parameters once the server boots."""
+    logger.info("Initializing security database tables and bootstrapping Admin user...")
+    db_path = os.environ.get("DB_PATH", "outputs/clinical_reports.db")
+    sec_repo = SQLiteUserRepository(db_path=db_path)
+    sec_repo.initialize_security_tables()
+    sec_repo.bootstrap_admin()
+
+    initialize_api_models()
+
+    # Start Email Retry Scheduler (Phase G6)
+    try:
+        from clinical_reporting.application.scheduler import EmailRetryScheduler
+        scheduler = EmailRetryScheduler(db_path=db_path)
+        scheduler.start()
+        logger.info("Email Retry Scheduler started successfully on API startup.")
+    except Exception as se:
+        logger.error(f"Failed to start Email Retry Scheduler on API startup: {se}")
+
+
+def on_shutdown() -> None:
+    """Safely shuts down background components without instantiating a default scheduler."""
+    try:
+        from clinical_reporting.application.scheduler import EmailRetryScheduler
+        scheduler = EmailRetryScheduler._instance
+        if scheduler is not None:
+            scheduler.stop()
+            logger.info("Email Retry Scheduler stopped successfully on API shutdown.")
+    except Exception as se:
+        logger.error(f"Failed to stop Email Retry Scheduler on API shutdown: {se}")
+
+
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI):
+    on_startup()
+    try:
+        yield
+    finally:
+        on_shutdown()
+
+
 # Create FastAPI instance
 app = FastAPI(
     title="AuraScan AI - Medical REST API",
     description="REST API interface to run classification, Grad-CAM attention hotspots, segmentation, and morphological reporting on brain MRI scans.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Configure dynamic allowed CORS origins to support cross-device testing
@@ -159,39 +202,6 @@ def direct_ping():
 app.include_router(auth_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
 app.include_router(router, prefix="/api")
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    """Preloads weights, initializes security tables, and logs parameters once the server boots."""
-    logger.info("Initializing security database tables and bootstrapping Admin user...")
-    db_path = os.environ.get("DB_PATH", "outputs/clinical_reports.db")
-    sec_repo = SQLiteUserRepository(db_path=db_path)
-    sec_repo.initialize_security_tables()
-    sec_repo.bootstrap_admin()
-
-    initialize_api_models()
-
-    # Start Email Retry Scheduler (Phase G6)
-    try:
-        from clinical_reporting.application.scheduler import EmailRetryScheduler
-        scheduler = EmailRetryScheduler(db_path=db_path)
-        scheduler.start()
-        logger.info("Email Retry Scheduler started successfully on API startup.")
-    except Exception as se:
-        logger.error(f"Failed to start Email Retry Scheduler on API startup: {se}")
-
-
-@app.on_event("shutdown")
-def on_shutdown() -> None:
-    """Safely shuts down background components."""
-    try:
-        from clinical_reporting.application.scheduler import EmailRetryScheduler
-        scheduler = EmailRetryScheduler()
-        scheduler.stop()
-        logger.info("Email Retry Scheduler stopped successfully on API shutdown.")
-    except Exception as se:
-        logger.error(f"Failed to stop Email Retry Scheduler on API shutdown: {se}")
 
 
 def main() -> None:

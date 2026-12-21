@@ -71,7 +71,11 @@ def create_app(db_path: str) -> Flask:
     )
     app = Flask(__name__, template_folder=template_dir, static_folder=static_dir, static_url_path="/static")
     app.config["DB_PATH"] = db_path
-    app.secret_key = os.environ.get("FLASK_SECRET_KEY", "aurascan_dashboard_secret_key_84739201923")
+    flask_secret = os.environ.get("FLASK_SECRET_KEY")
+    if not flask_secret:
+        import secrets
+        flask_secret = secrets.token_hex(32)
+    app.secret_key = flask_secret
 
     # Repositories & Security Services
     persistence_repo = SQLitePersistenceRepository(db_path=db_path)
@@ -382,12 +386,11 @@ def create_app(db_path: str) -> Flask:
                 return redirect(url_for("patient_dashboard"))
 
         index_path = os.path.join(template_dir, "index.html")
+        from flask import render_template
         if not os.path.exists(index_path):
             return f"Error: index.html presentation template not found at {index_path}", 404
 
-        with open(index_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return render_template_string(content)
+        return render_template("index.html")
 
     @app.route("/verify-email")
     def page_verify_email():
@@ -432,12 +435,11 @@ def create_app(db_path: str) -> Flask:
         if not user or user.role != Role.ADMIN:
             return redirect(url_for("index"))
 
+        from flask import render_template
         path = os.path.join(template_dir, "dashboard_admin.html")
         if not os.path.exists(path):
             return f"Error: dashboard_admin.html not found", 404
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return render_template_string(content)
+        return render_template("dashboard_admin.html")
 
     @app.route("/doctor")
     def doctor_dashboard():
@@ -445,12 +447,11 @@ def create_app(db_path: str) -> Flask:
         if not user or user.role != Role.DOCTOR:
             return redirect(url_for("index"))
 
+        from flask import render_template
         path = os.path.join(template_dir, "dashboard_doctor.html")
         if not os.path.exists(path):
             return f"Error: dashboard_doctor.html not found", 404
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return render_template_string(content)
+        return render_template("dashboard_doctor.html")
 
     @app.route("/patient")
     def patient_dashboard():
@@ -458,12 +459,11 @@ def create_app(db_path: str) -> Flask:
         if not user or user.role != Role.PATIENT:
             return redirect(url_for("index"))
 
+        from flask import render_template
         path = os.path.join(template_dir, "dashboard_patient.html")
         if not os.path.exists(path):
             return f"Error: dashboard_patient.html not found", 404
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read()
-        return render_template_string(content)
+        return render_template("dashboard_patient.html")
 
     # --- Authentication API Routes ---
     @app.route("/api/auth/register", methods=["POST"])
@@ -1124,7 +1124,10 @@ def create_app(db_path: str) -> Flask:
         user = user_repo.get_by_id(target_id)
         if not user:
             return jsonify({"error": "User not found"}), 404
-        user.role = Role.from_string(data.get("role", "patient"))
+        try:
+            user.role = Role.from_string(data.get("role", ""))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
         updated = user_repo.update_user(user)
         return jsonify({"message": f"Updated role to {user.role.value}", "user": updated.to_dict()})
 
@@ -1847,27 +1850,35 @@ def create_app(db_path: str) -> Flask:
 
             if role_val == "patient":
                 # Patients can only see their own flags
-                where_clauses.append("flagged_by_user_id = ?")
+                where_clauses.append("f.flagged_by_user_id = ?")
                 params.append(current_user.id)
+            elif role_val == "doctor":
+                # Doctors can only see flags they raised or flags for assigned patients
+                where_clauses.append(
+                    "(f.flagged_by_user_id = ? OR EXISTS ("
+                    "SELECT 1 FROM doctor_patient_assignments dpa "
+                    "WHERE dpa.doctor_id = ? AND LOWER(dpa.patient_id) = LOWER(f.patient_id)))"
+                )
+                params.extend([current_user.id, current_user.id])
 
             if status_filter:
-                where_clauses.append("status = ?")
+                where_clauses.append("f.status = ?")
                 params.append(status_filter)
 
             if severity_filter:
-                where_clauses.append("severity = ?")
+                where_clauses.append("f.severity = ?")
                 params.append(severity_filter)
 
             if flag_type_filter:
-                where_clauses.append("flag_type = ?")
+                where_clauses.append("f.flag_type = ?")
                 params.append(flag_type_filter)
 
             if start_date:
-                where_clauses.append("created_at >= ?")
+                where_clauses.append("f.created_at >= ?")
                 params.append(start_date)
 
             if end_date:
-                where_clauses.append("created_at <= ?")
+                where_clauses.append("f.created_at <= ?")
                 params.append(end_date)
 
             where_str = ""
@@ -1930,6 +1941,16 @@ def create_app(db_path: str) -> Flask:
                 # Verify patient ownership
                 if row["flagged_by_user_id"] != current_user.id:
                     return jsonify({"error": "Access denied to quality flag"}), 403
+            elif role_val == "doctor":
+                is_owner = row["flagged_by_user_id"] == current_user.id
+                if not is_owner:
+                    assigned = conn.execute(
+                        "SELECT 1 FROM doctor_patient_assignments "
+                        "WHERE doctor_id = ? AND LOWER(patient_id) = LOWER(?);",
+                        (current_user.id, row["patient_id"]),
+                    ).fetchone()
+                    if not assigned:
+                        return jsonify({"error": "Access denied to quality flag"}), 403
 
             row_dict = dict(row)
             try:

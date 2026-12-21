@@ -18,7 +18,7 @@ admin_router = APIRouter(prefix="/admin", tags=["Admin User Management"])
 def get_auth_use_cases() -> AuthUseCases:
     db_path = os.environ.get("DB_PATH") or DEFAULT_DB_PATH
     repo = SQLiteUserRepository(db_path=db_path)
-    repo.initialize_security_tables()
+    repo.ensure_initialized()
     jwt_svc = JWTService()
     return AuthUseCases(user_repo=repo, jwt_service=jwt_svc)
 
@@ -371,7 +371,10 @@ def update_user_role(
     user = use_cases.user_repo.get_by_id(target_user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    user.role = Role.from_string(data.role)
+    try:
+        user.role = Role.from_string(data.role)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     updated = use_cases.user_repo.update_user(user)
     return {"message": f"User role updated to {user.role.value}", "user": updated.to_dict()}
 

@@ -92,12 +92,19 @@ class MarkdownJSONReportGenerator(IClinicalReportGenerator):
 
         # Add optional segmentation and severity assessment info if present
         if report.segmentation_metrics is not None:
+            seg_meta = getattr(report.segmentation_metrics, "metadata", None) or {}
+            is_cal_sp = seg_meta.get("is_calibrated_spacing")
+            if is_cal_sp is None:
+                ps_val = getattr(report.patient_info, "pixel_spacing_mm", None)
+                is_cal_sp = ps_val is None or ps_val > 0.0
             payload["segmentation"] = {
                 "pixel_count": report.segmentation_metrics.pixel_count,
                 "tumor_area_mm2": report.segmentation_metrics.tumor_area_mm2,
                 "tumor_percentage_image": report.segmentation_metrics.tumor_percentage_image,
                 "tumor_percentage_brain": report.segmentation_metrics.tumor_percentage_brain,
                 "estimated_brain_pixel_count": report.segmentation_metrics.estimated_brain_pixel_count,
+                "pixel_spacing_mm": seg_meta.get("pixel_spacing_mm", getattr(report.patient_info, "pixel_spacing_mm", None)),
+                "is_calibrated_spacing": bool(is_cal_sp),
                 "post_processing_applied": getattr(report.segmentation_metrics, "post_processing_applied", False),
                 "quality_score": getattr(report.segmentation_metrics, "quality_score", None),
                 "quality_category": getattr(report.segmentation_metrics, "quality_category", None),
@@ -221,10 +228,17 @@ class MarkdownJSONReportGenerator(IClinicalReportGenerator):
 - **Circularity Index:** {s.circularity:.4f}
 """
 
+            seg_meta = getattr(report.segmentation_metrics, "metadata", None) or {}
+            is_cal_sp = seg_meta.get("is_calibrated_spacing", True)
+            area_display = (
+                f"{report.segmentation_metrics.tumor_area_mm2:.2f} mm²"
+                if is_cal_sp
+                else f"Uncalibrated ({report.segmentation_metrics.pixel_count:,} px — physical spacing unavailable)"
+            )
             morph_section = f"""
 ## Quantitative Morphological Analysis
 - **Tumor Pixel Count:** {report.segmentation_metrics.pixel_count:,} pixels
-- **Estimated Tumor Area:** {report.segmentation_metrics.tumor_area_mm2:.2f} mm²
+- **Estimated Tumor Area:** {area_display}
 - **Parenchymal Space Occupied (Tumor % of Brain):** {report.segmentation_metrics.tumor_percentage_brain:.4f}%
 - **Total Scan Area Occupied (Tumor % of Image):** {report.segmentation_metrics.tumor_percentage_image:.4f}%
 - **Estimated Brain Parenchyma Size:** {report.segmentation_metrics.estimated_brain_pixel_count:,} pixels

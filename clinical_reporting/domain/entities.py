@@ -19,6 +19,7 @@ class PatientInfo:
     gender: str
     scan_date: str
     ref_physician: str
+    pixel_spacing_mm: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,9 @@ class SegmentationResult:
     quality_score: Optional[float] = None
     quality_category: Optional[str] = None
     segmentation_mask_path: Optional[str] = None
+    pixel_count: int = 0
+    pixel_spacing_mm: Optional[float] = None
+    is_calibrated_spacing: bool = True
 
 
 @dataclass(frozen=True)
